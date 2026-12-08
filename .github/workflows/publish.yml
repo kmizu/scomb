@@ -102,32 +102,62 @@ jobs:
               gpg --batch --yes --pinentry-mode loopback --passphrase-fd 0 --armor --detach-sign "$file"
             gpg --batch --verify "$file.asc" "$file"
           done
-      - name: Send the signed bundle to Central Portal
+      - name: Package signed Maven artifacts
+        run: sbt sonaBundle
+      - name: Upload and check the Central Portal deployment
         env:
-          SONATYPE_USERNAME: ${{ secrets.CENTRAL_USERNAME }}
-          SONATYPE_PASSWORD: ${{ secrets.CENTRAL_PASSWORD }}
+          CENTRAL_USERNAME: ${{ secrets.CENTRAL_USERNAME }}
+          CENTRAL_PASSWORD: ${{ secrets.CENTRAL_PASSWORD }}
         shell: bash
+        timeout-minutes: 25
         run: |
           set -euo pipefail
-          for token_part in SONATYPE_USERNAME SONATYPE_PASSWORD; do
-            if [[ -z "${!token_part}" ]]; then
-              echo "::error::$token_part is unset. Check the corresponding CENTRAL_USERNAME or CENTRAL_PASSWORD Actions secret."
-              exit 1
-            fi
-          done
-          command=sonaUpload
+          token="$(printf '%s:%s' "$CENTRAL_USERNAME" "$CENTRAL_PASSWORD" | base64 -w 0)"
+          echo "::add-mask::$token"
+          api='https://central.sonatype.com/api/v1/publisher'
+          publishing_type=USER_MANAGED
+          desired=VALIDATED
           if [[ "$PUBLISH_AUTOMATICALLY" == 'true' ]]; then
-            command=sonaRelease
+            publishing_type=AUTOMATIC
+            desired=PUBLISHED
           fi
-          if ! sbt "$command" 2>&1 | tee "$RUNNER_TEMP/central.log"; then
-            if grep -Eiq 'unauthorized|status[^0-9]*401' "$RUNNER_TEMP/central.log"; then
-              echo "::error::Central Portal rejected the publishing credentials."
-            elif grep -Eiq 'forbidden|status[^0-9]*403' "$RUNNER_TEMP/central.log"; then
-              echo "::error::Central Portal denied this deployment. Check token permissions and namespace ownership."
-            elif grep -Eiq 'signature|public key' "$RUNNER_TEMP/central.log"; then
-              echo "::error::Central Portal reported a signature or public-key issue."
-            elif grep -Eiq 'validation|deployment.*failed' "$RUNNER_TEMP/central.log"; then
-              echo "::error::Central Portal reported a deployment validation failure."
+          response="$RUNNER_TEMP/central-response.json"
+          request() {
+            local code
+            code="$(curl --silent --show-error --max-time 120 --output "$response" --write-out '%{http_code}' \
+              --header "Authorization: Bearer $token" "$@")"
+            if [[ "$code" != 2* ]]; then
+              echo "::error::Central Portal returned HTTP $code"
+              echo "Central Portal returned HTTP $code" >> "$GITHUB_STEP_SUMMARY"
+              return 1
             fi
+          }
+          request --request POST --form 'bundle=@target/sona-bundle/bundle.zip;type=application/zip' \
+            "$api/upload?name=scomb_3-${RELEASE_VERSION}&publishingType=$publishing_type"
+          deployment="$(tr -d '\r\n' < "$response")"
+          if [[ ! "$deployment" =~ ^[a-fA-F0-9-]{36}$ ]]; then
+            echo "::error::Central Portal did not return a deployment ID."
             exit 1
           fi
+          echo "Central Portal deployment ID $deployment" >> "$GITHUB_STEP_SUMMARY"
+          for attempt in $(seq 1 70); do
+            request --request POST "$api/status?id=$deployment"
+            state="$(jq -er '.deploymentState' "$response")"
+            echo "Central Portal deployment $deployment is $state ($attempt/70)"
+            if [[ "$state" == "$desired" || "$state" == PUBLISHED ]]; then
+              echo "Deployment state $state" >> "$GITHUB_STEP_SUMMARY"
+              exit 0
+            fi
+            if [[ "$state" == FAILED ]]; then
+              jq '.errors' "$response"
+              {
+                echo 'Central Portal validation failed.'
+                echo '\`\`\`json'
+                jq '.errors' "$response"
+                echo '\`\`\`'
+              } >> "$GITHUB_STEP_SUMMARY"
+              exit 1
+            fi
+            sleep 15
+          done
+          echo "::error::Central Portal deployment $deployment did not reach $desired in time."
