@@ -4,10 +4,10 @@ SComb is a small parser combinator library for Scala 3. It combines simple parse
 
 ## Add the library
 
-For an sbt project, use the latest published release (the current release is 0.9.0):
+For an sbt project targeting Scala 3, add the Maven Central release:
 
 ```scala
-libraryDependencies += "com.github.kmizu" %% "scomb" % "0.9.0"
+libraryDependencies += "com.github.kmizu" %% "scomb" % "0.9.1"
 ```
 
 The current development version targets Scala 3.3 LTS. Published releases may support different Scala versions; check the release you use.
