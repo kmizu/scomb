@@ -56,18 +56,38 @@ jobs:
           else
             printf '%s' "$PGP_SECRET" | base64 --decode | gpg --batch --import
           fi
-      - name: Test, sign, and send the bundle to Central Portal
+      - name: Test the release
+        run: sbt 'set ThisBuild / version := sys.env("RELEASE_VERSION")' clean test
+      - name: Sign and stage artifacts
+        env:
+          PGP_PASSPHRASE: ${{ secrets.PGP_PASSPHRASE }}
+        run: sbt 'set ThisBuild / version := sys.env("RELEASE_VERSION")' publishSigned
+      - name: Send the signed bundle to Central Portal
         env:
           SONATYPE_USERNAME: ${{ secrets.CENTRAL_USERNAME }}
           SONATYPE_PASSWORD: ${{ secrets.CENTRAL_PASSWORD }}
-          PGP_PASSPHRASE: ${{ secrets.PGP_PASSPHRASE }}
         shell: bash
         run: |
           set -euo pipefail
-          test -n "$SONATYPE_USERNAME"
-          test -n "$SONATYPE_PASSWORD"
+          for token_part in SONATYPE_USERNAME SONATYPE_PASSWORD; do
+            if [[ -z "${!token_part}" ]]; then
+              echo "::error::$token_part is unset. Check the corresponding CENTRAL_USERNAME or CENTRAL_PASSWORD Actions secret."
+              exit 1
+            fi
+          done
           command=sonaUpload
           if [[ "$PUBLISH_AUTOMATICALLY" == 'true' ]]; then
             command=sonaRelease
           fi
-          sbt 'set ThisBuild / version := sys.env("RELEASE_VERSION")' clean test publishSigned "$command"
+          if ! sbt 'set ThisBuild / version := sys.env("RELEASE_VERSION")' "$command" 2>&1 | tee "$RUNNER_TEMP/central.log"; then
+            if grep -Eiq 'unauthorized|status[^0-9]*401' "$RUNNER_TEMP/central.log"; then
+              echo "::error::Central Portal rejected the publishing credentials."
+            elif grep -Eiq 'forbidden|status[^0-9]*403' "$RUNNER_TEMP/central.log"; then
+              echo "::error::Central Portal denied this deployment. Check token permissions and namespace ownership."
+            elif grep -Eiq 'signature|public key' "$RUNNER_TEMP/central.log"; then
+              echo "::error::Central Portal reported a signature or public-key issue."
+            elif grep -Eiq 'validation|deployment.*failed' "$RUNNER_TEMP/central.log"; then
+              echo "::error::Central Portal reported a deployment validation failure."
+            fi
+            exit 1
+          fi
