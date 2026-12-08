@@ -57,7 +57,23 @@ jobs:
             printf '%s' "$PGP_SECRET" | base64 --decode | gpg --batch --import
           fi
       - name: Test the release
-        run: sbt 'set ThisBuild / version := sys.env("RELEASE_VERSION")' clean test
+        shell: bash
+        run: |
+          set -euo pipefail
+          if ! sbt 'set ThisBuild / version := sys.env("RELEASE_VERSION")' clean test 2>&1 | tee "$RUNNER_TEMP/release-tests.log"; then
+            python3 - "$RUNNER_TEMP/release-tests.log" <<'PY'
+          import re
+          import sys
+          from pathlib import Path
+
+          log = re.sub(r'\x1b\[[0-9;]*m', '', Path(sys.argv[1]).read_text(errors='replace'))
+          lines = log.splitlines()
+          errors = [line for line in lines if re.search(r'\[error\]|FAILED|Error:|Exception:', line)]
+          summary = '\n'.join((errors or lines)[-18:])
+          print('::error title=Release tests failed::' + summary.replace('%', '%25').replace('\n', '%0A'))
+          PY
+            exit 1
+          fi
       - name: Sign and stage artifacts
         env:
           PGP_PASSPHRASE: ${{ secrets.PGP_PASSPHRASE }}
