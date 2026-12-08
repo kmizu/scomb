@@ -61,10 +61,38 @@ jobs:
           else
             printf '%s' "$PGP_SECRET" | base64 --decode | gpg --batch --import
           fi
-      - name: Sign and stage artifacts
+      - name: Verify the signing key and passphrase
         env:
           PGP_PASSPHRASE: ${{ secrets.PGP_PASSPHRASE }}
-        run: sbt publishSigned
+        shell: bash
+        run: |
+          set -euo pipefail
+          if ! gpg --batch --list-secret-keys | grep '^sec' > /dev/null; then
+            echo "::error::PGP_SECRET does not contain a secret signing key."
+            exit 1
+          fi
+          printf '%s\n' 'Signing key check' > "$RUNNER_TEMP/scomb-signing-check"
+          if ! printf '%s\n' "$PGP_PASSPHRASE" |
+              gpg --batch --yes --pinentry-mode loopback --passphrase-fd 0 --armor --detach-sign "$RUNNER_TEMP/scomb-signing-check"; then
+            echo "::error::GPG could not sign with PGP_SECRET and PGP_PASSPHRASE."
+            exit 1
+          fi
+      - name: Stage Maven artifacts
+        run: sbt publish
+      - name: Sign and verify the staged Maven artifacts
+        env:
+          PGP_PASSPHRASE: ${{ secrets.PGP_PASSPHRASE }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          artifact="target/sona-staging/com/github/kmizu/scomb_3/$RELEASE_VERSION/scomb_3-$RELEASE_VERSION"
+          for suffix in .jar -sources.jar -javadoc.jar .pom; do
+            file="$artifact$suffix"
+            test -s "$file"
+            printf '%s\n' "$PGP_PASSPHRASE" |
+              gpg --batch --yes --pinentry-mode loopback --passphrase-fd 0 --armor --detach-sign "$file"
+            gpg --batch --verify "$file.asc" "$file"
+          done
       - name: Send the signed bundle to Central Portal
         env:
           SONATYPE_USERNAME: ${{ secrets.CENTRAL_USERNAME }}
