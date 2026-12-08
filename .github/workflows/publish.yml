@@ -31,6 +31,15 @@ jobs:
             echo 'Expected a non-SNAPSHOT release version such as 0.9.1.' >&2
             exit 1
           fi
+      - name: Check availability of CENTRAL_USERNAME
+        env:
+          CENTRAL_USERNAME: ${{ secrets.CENTRAL_USERNAME }}
+        run: test -n "$CENTRAL_USERNAME"
+      - name: Check availability of CENTRAL_PASSWORD
+        if: success() || failure()
+        env:
+          CENTRAL_PASSWORD: ${{ secrets.CENTRAL_PASSWORD }}
+        run: test -n "$CENTRAL_PASSWORD"
       - uses: actions/checkout@v4
         with:
           ref: refs/tags/v${{ inputs.version }}
