@@ -32,6 +32,7 @@ commands += Command.command("updateReadme")(updateReadme)
 val updateReadmeProcess: ReleaseStep = updateReadme
 
 releaseProcess := Seq[ReleaseStep](
+  ReleaseStep(action = _ => sys.error("Use the GitHub Actions Maven Central workflow to publish releases.")),
   checkSnapshotDependencies,
   inquireVersions,
   runClean,
@@ -42,7 +43,7 @@ releaseProcess := Seq[ReleaseStep](
   tagRelease,
   ReleaseStep(
     action = { state =>
-      val extracted = Project extract state
+      val extracted = Project.extract(state)
       extracted.runAggregated(Global / PgpKeys.publishSigned, state)
     },
     enableCrossBuild = true
@@ -50,7 +51,6 @@ releaseProcess := Seq[ReleaseStep](
   setNextVersion,
   commitNextVersion,
   updateReadmeProcess,
-  releaseStepCommand("sonatypeReleaseAll"),
   pushChanges
 )
 

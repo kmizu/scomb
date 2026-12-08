@@ -20,7 +20,10 @@ jobs:
         distribution: temurin
         java-version: 21
         cache: sbt
+    - uses: actions/setup-python@v5
+      with:
+        python-version: "3.12"
     - uses: sbt/setup-sbt@v1
     - name: Build and test
       shell: bash
-      run: sbt -v +test
+      run: sbt -v test

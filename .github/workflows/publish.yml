@@ -1,0 +1,73 @@
+name: Publish to Maven Central
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Release version matching an existing v-prefixed tag (for example 0.9.1)'
+        required: true
+        type: string
+      publish:
+        description: 'Publish automatically after Central validates the bundle'
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  upload:
+    runs-on: ubuntu-latest
+    environment: maven-central
+    env:
+      RELEASE_VERSION: ${{ inputs.version }}
+      PUBLISH_AUTOMATICALLY: ${{ inputs.publish }}
+    steps:
+      - name: Validate release version
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ ! "$RELEASE_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+([.-][0-9A-Za-z.-]+)?$ || "$RELEASE_VERSION" == *SNAPSHOT* ]]; then
+            echo 'Expected a non-SNAPSHOT release version such as 0.9.1.' >&2
+            exit 1
+          fi
+      - uses: actions/checkout@v4
+        with:
+          ref: refs/tags/v${{ inputs.version }}
+          fetch-depth: 0
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+          cache: sbt
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: sbt/setup-sbt@v1
+      - name: Import signing key
+        env:
+          PGP_SECRET: ${{ secrets.PGP_SECRET }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -n "$PGP_SECRET"
+          if [[ "$PGP_SECRET" == *"-----BEGIN PGP PRIVATE KEY BLOCK-----"* ]]; then
+            printf '%s' "$PGP_SECRET" | gpg --batch --import
+          else
+            printf '%s' "$PGP_SECRET" | base64 --decode | gpg --batch --import
+          fi
+      - name: Test, sign, and send the bundle to Central Portal
+        env:
+          SONATYPE_USERNAME: ${{ secrets.CENTRAL_USERNAME }}
+          SONATYPE_PASSWORD: ${{ secrets.CENTRAL_PASSWORD }}
+          PGP_PASSPHRASE: ${{ secrets.PGP_PASSPHRASE }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -n "$SONATYPE_USERNAME"
+          test -n "$SONATYPE_PASSWORD"
+          command=sonaUpload
+          if [[ "$PUBLISH_AUTOMATICALLY" == 'true' ]]; then
+            command=sonaRelease
+          fi
+          sbt 'set ThisBuild / version := sys.env("RELEASE_VERSION")' clean test publishSigned "$command"

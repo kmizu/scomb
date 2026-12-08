@@ -62,25 +62,24 @@ trait SCombinator {self =>
     /**
       * Returns a Parser that represents repetition (0 or more)
       */
-    def * : Parser[List[T]] = parserOf{index =>
-      def repeat(index: Int): ParseResult[List[T]] = this(index) match {
-        case Success(value, next1) =>
-          repeat(next1) match {
-            case Success(result, next2) =>
-              Success(value::result, next2)
-            case r => throw new RuntimeException("cannot be " + r)
-          }
-        case Failure(message, next, DefaultLabel) =>
-          Success(Nil, index)
-        case failure@Failure(message, next, label) =>
-          failure
-        case f@Error(_, _) =>
-          f
+    def * : Parser[List[T]] = parserOf { start =>
+      val values = List.newBuilder[T]
+      var index = start
+      var result: Option[ParseResult[List[T]]] = None
+      while (result.isEmpty) {
+        this(index) match {
+          case Success(value, next) if next > index =>
+            values += value
+            index = next
+          case Success(_, _) =>
+            result = Some(Error("repeated parser must consume input", index))
+          case Failure(_, _, DefaultLabel) =>
+            result = Some(Success(values.result(), index))
+          case failure: Failure => result = Some(failure)
+          case error: Error => result = Some(error)
+        }
       }
-      repeat(index) match {
-        case r@Success(_, _) => r
-        case r:ParseNonSuccess => r
-      }
+      result.get
     }
 
     /**
@@ -506,26 +505,28 @@ trait SCombinator {self =>
   /**
     * Rerurns a parser that matches any element of <code>seqs</code>
     */
-  final def set(seqs: Seq[Char]*): Parser[String] = parserOf{ index =>
-    if(isEOF(index) || !seqs.exists(seq => seq.exists(ch => ch == current(index).charAt(0))))
-      Failure(s"expected:${seqs.mkString("[", ",", "]")}", index)
-    else Success(current(index).substring(0, 1), index + 1)
+  final def set(seqs: Seq[Char]*): Parser[String] = {
+    val characters = scala.collection.immutable.BitSet.fromSpecific(seqs.iterator.flatMap(_.iterator).map(_.toInt))
+    lazy val expectation = seqs.mkString("[", ",", "]")
+    parserOf { index =>
+      if (isEOF(index) || !characters.contains(input.charAt(index).toInt))
+        Failure(s"expected:${expectation}", index)
+      else Success(input.substring(index, index + 1), index + 1)
+    }
   }
 
   /**
     * Returns a parser that matches <code>literal</code>
     * @return
     */
-  final def regularExpression(literal: Regex): Parser[String] = parserOf{index =>
-    if(isEOF(index)) {
+  final def regularExpression(literal: Regex): Parser[String] = parserOf { index =>
+    val matcher = literal.pattern.matcher(input).region(index, input.length)
+    if (matcher.lookingAt())
+      Success(matcher.group(), matcher.end())
+    else if (isEOF(index))
       Failure(s"expected:`${literal}` actual:EOF", index)
-    } else {
-      val substring = current(index)
-      literal.findPrefixOf(substring) match {
-        case Some(prefix) => Success(prefix, index + prefix.length)
-        case None => Failure(s"expected:`${literal}` actual: `${current(index)(0)}`", index)
-      }
-    }
+    else
+      Failure(s"expected:`${literal}` actual: `${input.charAt(index)}`", index)
   }
 
   /**
@@ -543,10 +544,10 @@ trait SCombinator {self =>
   final def string(literal: String): Parser[String] = parserOf{index =>
     if(literal.length > 0 && isEOF(index)) {
       Failure(s"expected:`${literal}` actual:EOF", index)
-    } else if(current(index).startsWith(literal)) {
+    } else if(input.startsWith(literal, index)) {
       Success(literal, index + literal.length)
     } else {
-      Failure(s"expected:`${literal}` actual:`${current(index)(0)}`", index)
+      Failure(s"expected:`${literal}` actual:`${input.charAt(index)}`", index)
     }
   }
 
@@ -557,7 +558,7 @@ trait SCombinator {self =>
     if(isEOF(index)) {
       Failure(s"unexpected EOF", index)
     } else {
-      Success(current(index).charAt(0), index + 1)
+      Success(input.charAt(index), index + 1)
     }
   }
 
@@ -583,29 +584,28 @@ trait SCombinator {self =>
   final def except(char: Char): Parser[String] = parserOf{index =>
     if(isEOF(index)) {
       Failure(s"unexpected EOF", index)
-    } else if(current(index).charAt(0) != char) {
-      Success("" + current(index).charAt(0), index + 1)
+    } else if(input.charAt(index) != char) {
+      Success(input.charAt(index).toString, index + 1)
     } else {
       Failure(s"unexpected character:${char}", index)
     }
   }
 
-  final def predict[A](cases: (Char, Parser[A])*): Parser[A] = parserOf{index =>
-    def newFailureMessage(head: Char, cases: Map[Char, Parser[A]]): String = {
-      val expectation = cases.map{ case (ch, _) => ch}.mkString("[", ",", "]")
-      s"expect:${expectation} actual:${head}"
-    }
+  final def predict[A](cases: (Char, Parser[A])*): Parser[A] = {
+    val branches = Map(cases: _*)
+    parserOf { index =>
+      def failure(head: Char): Failure = {
+        val expectation = branches.keys.mkString("[", ",", "]")
+        Failure(s"expect:${expectation} actual:${head}", index)
+      }
 
-    if(isEOF(index)) {
-      val map: Map[Char, Parser[A]] = Map(cases :_*)
-      Failure(newFailureMessage(0, map), index)
-    } else {
-      val head = current(index).charAt(0)
-      val map = Map(cases:_*)
-      map.get(head) match {
-        case Some(clause) => clause(index)
-        case None =>
-          Failure(newFailureMessage(head, map), index)
+      if (isEOF(index)) failure(0)
+      else {
+        val head = input.charAt(index)
+        branches.get(head) match {
+          case Some(clause) => clause(index)
+          case None => failure(head)
+        }
       }
     }
   }
