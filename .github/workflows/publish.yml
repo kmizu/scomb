@@ -152,12 +152,13 @@ jobs:
               jq '.errors' "$response"
               {
                 echo 'Central Portal validation failed.'
-                echo '\`\`\`json'
+                echo '```json'
                 jq '.errors' "$response"
-                echo '\`\`\`'
+                echo '```'
               } >> "$GITHUB_STEP_SUMMARY"
               exit 1
             fi
             sleep 15
           done
           echo "::error::Central Portal deployment $deployment did not reach $desired in time."
+          exit 1
